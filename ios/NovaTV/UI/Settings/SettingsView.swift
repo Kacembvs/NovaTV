@@ -271,6 +271,55 @@ private struct ProfilesSettings: View {
     }
 }
 
+/// Xtream subscription: end date, status and connections, read live from the server.
+private struct SubscriptionInfo: View {
+    let profile: Profile
+    @Environment(\.palette) private var palette
+    @State private var info: XtreamClient.AccountInfo?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let info {
+                Text(expiry(info)).font(.caption.bold())
+                    .foregroundStyle(expired(info) ? palette.error : palette.text)
+                Text(details(info)).font(.caption).foregroundStyle(palette.textSecondary)
+            } else {
+                Text(failed ? "Abonnement : information indisponible" : "Abonnement : chargement…")
+                    .font(.caption).foregroundStyle(palette.textSecondary)
+            }
+        }
+        // Reloads after an edit of the profile or a new synchronisation.
+        .task(id: "\(profile.url)|\(profile.username ?? "")|\(profile.lastSyncAt?.timeIntervalSince1970 ?? 0)") {
+            info = nil
+            failed = false
+            do { info = try await XtreamClient(credentials: .init(profile: profile)).accountInfo() }
+            catch { failed = !Task.isCancelled }
+        }
+    }
+
+    private func expired(_ info: XtreamClient.AccountInfo) -> Bool {
+        info.expiresAt.map { $0 < .now } ?? false
+    }
+
+    private func expiry(_ info: XtreamClient.AccountInfo) -> String {
+        guard let date = info.expiresAt else { return "Abonnement : aucune date d'expiration fournie" }
+        let day = date.formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "fr_FR")))
+        if date < .now { return "Abonnement expiré le \(day)" }
+        let days = Calendar.current.dateComponents([.day], from: .now, to: date).day ?? 0
+        let left = days == 0 ? "moins d'un jour" : "\(days) jour\(days > 1 ? "s" : "")"
+        return "Expire le \(day) (\(left) restant\(days > 1 ? "s" : ""))"
+    }
+
+    private func details(_ info: XtreamClient.AccountInfo) -> String {
+        var parts: [String] = []
+        if let status = info.status { parts.append(status.lowercased() == "active" ? "Actif" : "Statut : \(status)") }
+        if info.isTrial { parts.append("Essai") }
+        if let max = info.maxConnections { parts.append("Connexions : \(info.activeConnections ?? 0)/\(max)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 private struct ProfileCard: View {
     let profile: Profile
     let active: Bool
@@ -310,6 +359,7 @@ private struct ProfileCard: View {
             }
             Text(status.0).font(.caption).foregroundStyle(status.1 ? palette.error : palette.textSecondary)
             Text(guide.0).font(.caption).foregroundStyle(guide.1 ? palette.error : palette.textSecondary)
+            if profile.type == .xtream { SubscriptionInfo(profile: profile) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
                 if !active {
                     Button { settings.activeProfileID = profile.id } label: { Label("Utiliser", systemImage: "checkmark").frame(maxWidth: .infinity) }
