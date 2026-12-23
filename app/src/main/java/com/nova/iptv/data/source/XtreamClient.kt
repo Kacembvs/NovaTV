@@ -90,28 +90,39 @@ class XtreamClient(private val http: OkHttpClient) {
             )
         }
 
+    /** Subscription details from "user_info". Servers may omit any field. */
+    data class AccountInfo(
+        val status: String?,
+        /** Null when the server gives no end date (often an unlimited subscription). */
+        val expiresAtMs: Long?,
+        val isTrial: Boolean,
+        val activeConnections: Int?,
+        val maxConnections: Int?,
+    )
+
     fun authenticate(credentials: Credentials) {
+        val status = accountInfo(credentials).status
+        if (status != null && !status.equals("Active", ignoreCase = true)) throw IOException("Compte non actif ($status).")
+    }
+
+    fun accountInfo(credentials: Credentials): AccountInfo =
         read(apiUrl(credentials, null)) { r ->
             if (r.peek() != JsonToken.BEGIN_OBJECT) throw IOException("Réponse inattendue du serveur Xtream.")
-            var auth: String? = null
-            var status: String? = null
+            var info: Map<String, String> = emptyMap()
             r.beginObject()
             while (r.hasNext()) {
-                if (r.nextName() == "user_info" && r.peek() == JsonToken.BEGIN_OBJECT) {
-                    val info = r.readFlatObject()
-                    auth = info["auth"]
-                    status = info["status"]
-                } else {
-                    r.skipValue()
-                }
+                if (r.nextName() == "user_info" && r.peek() == JsonToken.BEGIN_OBJECT) info = r.readFlatObject() else r.skipValue()
             }
             r.endObject()
-            if (auth != "1") throw IOException("Identifiants refusés par le serveur.")
-            if (status != null && !status.equals("Active", ignoreCase = true)) {
-                throw IOException("Compte non actif ($status).")
-            }
+            if (info["auth"] != "1") throw IOException("Identifiants refusés par le serveur.")
+            AccountInfo(
+                status = info["status"]?.ifBlank { null },
+                expiresAtMs = info["exp_date"]?.toLongOrNull()?.takeIf { it > 0 }?.times(1000),
+                isTrial = info["is_trial"] == "1",
+                activeConnections = info["active_cons"]?.toIntOrNull(),
+                maxConnections = info["max_connections"]?.toIntOrNull(),
+            )
         }
-    }
 
     fun categories(credentials: Credentials, action: String): Map<String, String> {
         val result = LinkedHashMap<String, String>()

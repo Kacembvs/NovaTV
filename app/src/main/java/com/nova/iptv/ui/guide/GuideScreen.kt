@@ -38,6 +38,8 @@ import com.nova.iptv.data.db.EpgProgrammeEntity
 import com.nova.iptv.data.db.GroupCount
 import com.nova.iptv.data.db.ProfileEntity
 import com.nova.iptv.data.db.toPlayable
+import com.nova.iptv.data.throttled
+import kotlinx.coroutines.Dispatchers
 import com.nova.iptv.domain.ContentKind
 import com.nova.iptv.ui.Playback
 import com.nova.iptv.ui.components.ContentImage
@@ -72,15 +74,16 @@ class GuideViewModel(private val c: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val channels: StateFlow<List<ContentEntity>?> = combine(profileId, group) { id, g -> id to g }
-        .flatMapLatest { (id, g) -> if (id == null) flowOf(emptyList()) else c.db.contentDao().guideChannels(id, g) }
+        .flatMapLatest { (id, g) -> if (id == null) flowOf(emptyList()) else c.db.contentDao().guideChannels(id, g).throttled() }
         .combine(hidden) { list, h -> list.filter { it.groupTitle !in h } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val programmes: StateFlow<Map<String, List<EpgProgrammeEntity>>> = profileId
         .flatMapLatest { id ->
-            if (id == null) flowOf(emptyList()) else c.db.epgDao().window(id, windowStart, windowStart + WINDOW_MS)
+            if (id == null) flowOf(emptyList()) else c.db.epgDao().window(id, windowStart, windowStart + WINDOW_MS).throttled()
         }
         .map { list -> list.groupBy { it.channelId } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val epgState: StateFlow<EpgManager.State?> = combine(profileId, c.epg.states) { id, s -> id?.let { s[it] } }

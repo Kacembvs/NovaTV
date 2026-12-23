@@ -3,6 +3,7 @@ package com.nova.iptv
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.nova.iptv.core.isTelevision
 import com.nova.iptv.data.RefreshWorker
 import com.nova.iptv.data.ThemeSettings
 import com.nova.iptv.ui.theme.NovaColors
@@ -39,7 +40,9 @@ class NovaApp : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient(container.http)
-        .crossfade(true)
+        // TVs: lighter posters and no fade, which costs frames while scrolling.
+        .crossfade(!isTelevision())
+        .allowRgb565(isTelevision())
         .respectCacheHeaders(false)
         .build()
 }

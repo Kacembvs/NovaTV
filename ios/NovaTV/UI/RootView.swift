@@ -155,9 +155,12 @@ struct RootView: View {
         let stale = Date().addingTimeInterval(-12 * 3600)
         // Like Android's 12 h background refresh: catalogue (which then reloads the guide) or guide alone.
         if synced < stale, !sync.isRunning(profile.id) {
-            sync.sync(profile)
+            sync.sync(profile, automatic: true)
         } else if (profile.epgSyncedAt ?? .distantPast) < stale, !epg.loading {
-            Task { await epg.refresh(profile) }
+            Task {
+                try await RefreshGate.awaitIdle()
+                if (profile.epgSyncedAt ?? .distantPast) < stale, !epg.loading { await epg.refresh(profile) }
+            }
         }
     }
 }

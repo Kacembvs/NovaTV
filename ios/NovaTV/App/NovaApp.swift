@@ -50,6 +50,7 @@ struct NovaApp: App {
         _epg = StateObject(wrappedValue: epg)
         _sync = StateObject(wrappedValue: SyncCenter(container: container, epg: epg))
         _downloads = StateObject(wrappedValue: downloads)
+        RefreshGate.appOpened()
         _playback = StateObject(wrappedValue: PlaybackCoordinator(container: container, settings: settings, downloads: downloads))
     }
 

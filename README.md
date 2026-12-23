@@ -133,6 +133,17 @@ IPTV limitent souvent le nombre de connexions simultanées : un téléchargement
 peut en occuper une. Le contrôle parental ne s'applique pas encore à l'écran des
 téléchargements.
 
+## Synchronisation du catalogue (Android et iOS)
+
+Le catalogue et le guide TV sont enregistrés sur l'appareil : l'ouverture de l'application lit
+cette copie et ne télécharge rien au démarrage.
+
+- **Actualisation automatique** : au plus toutes les 12 h, jamais juste après l'ouverture (90 s sur
+  Android, 20 s sur iOS) ni pendant une lecture. Sur iOS, elle n'a lieu que lorsque l'application est ouverte.
+- **Différences seulement** : le catalogue reçu est comparé à la copie ; seuls les ajouts, changements
+  et suppressions sont écrits. Un téléchargement interrompu ou une rubrique reçue vide conserve l'existant.
+- **Actualisation manuelle** : bouton « Actualiser » du profil, immédiate.
+
 ## Interfaces TV
 
 ### Mode paysage sur téléphone et tablette

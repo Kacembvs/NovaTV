@@ -11,6 +11,7 @@ import com.nova.iptv.data.source.XtreamUrls
 import com.nova.iptv.domain.ProfileType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -91,14 +92,16 @@ class EpgManager(
         job.invokeOnCompletion { jobs.remove(profileId, job) }
     }
 
-    /** Called at start-up: refreshes the guide in the background when it is older than [maxAgeMs]. */
-    fun refreshIfStale(profileId: Long, maxAgeMs: Long = 12 * 3_600_000L) {
-        scope.launch {
-            val profile = db.profileDao().get(profileId) ?: return@launch
-            if (profile.contentCount == 0 || epgUrl(profile) == null) return@launch
-            val syncedAt = profile.epgSyncedAt
-            if (syncedAt == null || System.currentTimeMillis() - syncedAt > maxAgeMs) refresh(profileId)
-        }
+    /**
+     * Automatic refresh: starts only when the guide is older than [maxAgeMs], once the app has settled
+     * and nothing is playing. The download itself runs in the background (see [join]).
+     */
+    suspend fun refreshIfStale(profileId: Long, maxAgeMs: Long = 12 * 3_600_000L) {
+        RefreshGate.awaitIdle()
+        val profile = db.profileDao().get(profileId) ?: return
+        if (profile.contentCount == 0 || epgUrl(profile) == null || jobs[profileId]?.isActive == true) return
+        val syncedAt = profile.epgSyncedAt
+        if (syncedAt == null || System.currentTimeMillis() - syncedAt > maxAgeMs) refresh(profileId)
     }
 
     fun cancel(profileId: Long) {
@@ -114,7 +117,7 @@ class EpgManager(
     /** Now / next programme per channel id, refreshed every minute and when the guide changes. */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun nowNext(profileId: Long): Flow<Map<String, NowNext>> = minuteTicker().flatMapLatest { now ->
-        db.epgDao().window(profileId, now, now + 4 * 3_600_000L).map { list ->
+        db.epgDao().window(profileId, now, now + 4 * 3_600_000L).throttled().map { list ->
             list.groupBy { it.channelId }.mapValues { (_, programmes) ->
                 NowNext(
                     now = programmes.firstOrNull { it.startMs <= now },
@@ -122,7 +125,7 @@ class EpgManager(
                 )
             }
         }
-    }
+    }.flowOn(Dispatchers.Default) // Tens of thousands of programmes: never group them on the UI thread.
 
     private fun setState(profileId: Long, state: State?) {
         _states.update { if (state == null) it - profileId else it + (profileId to state) }
@@ -214,7 +217,7 @@ class EpgManager(
     }
 
     companion object {
-        private const val BATCH_SIZE = 1_000
+        private const val BATCH_SIZE = 5_000
         private const val KEEP_PAST_MS = 2 * 3_600_000L
         private const val KEEP_FUTURE_MS = 3 * 24 * 3_600_000L
         private val QUALITY_TAGS = Regex("""\b(hd|fhd|uhd|sd|4k|hevc|h265|1080p|720p)\b""")

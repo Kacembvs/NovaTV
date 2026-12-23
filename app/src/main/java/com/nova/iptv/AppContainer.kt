@@ -32,7 +32,9 @@ class AppContainer(context: Context) {
     val profiles = ProfileRepository(db.profileDao(), cipher, settings)
     val xtream = XtreamClient(http)
     val epg = EpgManager(db, profiles, http, appScope)
-    val sync = SyncManager(db, profiles, http, xtream, appScope, onSynced = epg::refresh)
+    val sync = SyncManager(db, profiles, http, xtream, appScope, onSynced = { id, automatic ->
+        if (automatic) epg.refreshIfStale(id, maxAgeMs = 6 * 3_600_000L) else epg.refresh(id)
+    })
     val playbackQueue = PlaybackQueue()
     val library = LibraryRepository(db)
     val parental = ParentalControl(settings)

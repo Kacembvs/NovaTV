@@ -277,6 +277,12 @@ private struct SubscriptionInfo: View {
     @Environment(\.palette) private var palette
     @State private var info: XtreamClient.AccountInfo?
     @State private var failed = false
+    /// One request per sync, not one each time the settings are opened.
+    @MainActor private static var cache: [String: XtreamClient.AccountInfo] = [:]
+
+    private var cacheKey: String {
+        "\(profile.id)|\(profile.url)|\(profile.username ?? "")|\(profile.lastSyncAt?.timeIntervalSince1970 ?? 0)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -290,10 +296,16 @@ private struct SubscriptionInfo: View {
             }
         }
         // Reloads after an edit of the profile or a new synchronisation.
-        .task(id: "\(profile.url)|\(profile.username ?? "")|\(profile.lastSyncAt?.timeIntervalSince1970 ?? 0)") {
-            info = nil
+        .task(id: cacheKey) {
+            let key = cacheKey
+            info = Self.cache[key]
             failed = false
-            do { info = try await XtreamClient(credentials: .init(profile: profile)).accountInfo() }
+            guard info == nil else { return }
+            do {
+                let loaded = try await XtreamClient(credentials: .init(profile: profile)).accountInfo()
+                Self.cache[key] = loaded
+                info = loaded
+            }
             catch { failed = !Task.isCancelled }
         }
     }

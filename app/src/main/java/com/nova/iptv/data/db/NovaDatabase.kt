@@ -95,6 +95,8 @@ abstract class NovaDatabase : RoomDatabase() {
         fun create(context: Context): NovaDatabase =
             Room.databaseBuilder(context, NovaDatabase::class.java, "nova.db")
                 .addMigrations(*ALL_MIGRATIONS)
+                // Room turns this off on low-memory devices (many TVs), where a sync would then block every read.
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
     }
 }

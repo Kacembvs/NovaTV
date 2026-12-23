@@ -71,8 +71,18 @@ interface ContentDao {
     @Insert
     suspend fun insertAll(items: List<ContentEntity>)
 
-    @Query("DELETE FROM contents WHERE profileId = :profileId")
-    suspend fun deleteForProfile(profileId: Long)
+    @Update
+    suspend fun updateAll(items: List<ContentEntity>)
+
+    @Query("UPDATE contents SET sortIndex = :sortIndex WHERE id = :id")
+    suspend fun setSortIndex(id: Long, sortIndex: Int)
+
+    @Query("DELETE FROM contents WHERE id IN (:ids)")
+    suspend fun deleteIds(ids: List<Long>)
+
+    /** Whole catalogue in steps, to compare it with the provider's. */
+    @Query("SELECT * FROM contents WHERE profileId = :profileId AND id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun pageById(profileId: Long, afterId: Long, limit: Int): List<ContentEntity>
 
     @Query(
         "SELECT * FROM contents WHERE profileId = :profileId AND kind = :kind " +
@@ -146,8 +156,8 @@ interface ContentDao {
     fun latest(profileId: Long, kind: ContentKind, limit: Int): Flow<List<ContentEntity>>
 
     @Query(
-        "SELECT * FROM contents WHERE profileId = :profileId AND logo IS NOT NULL " +
-            "AND (kind = 'MOVIE' OR (kind = 'SERIES' AND streamRef LIKE 'xseries:%')) ORDER BY RANDOM() LIMIT 6"
+        "SELECT * FROM contents WHERE id IN (SELECT id FROM contents WHERE profileId = :profileId AND logo IS NOT NULL " +
+            "AND (kind = 'MOVIE' OR (kind = 'SERIES' AND streamRef LIKE 'xseries:%')) ORDER BY RANDOM() LIMIT 6)"
     )
     suspend fun randomFeatured(profileId: Long): List<ContentEntity>
 

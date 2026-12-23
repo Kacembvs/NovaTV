@@ -19,7 +19,7 @@ final class EPGStore: ObservableObject {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("epg-\(profileID.uuidString).json")
     }
 
-    static func normalize(_ name: String) -> String {
+    nonisolated static func normalize(_ name: String) -> String {
         name.searchFolded.filter { $0.isLetter || $0.isNumber }
     }
 
@@ -28,21 +28,28 @@ final class EPGStore: ObservableObject {
         loadedProfile = profile.id
         programmes = [:]
         idsByName = [:]
-        let url = file(profile.id)
+        let profileID = profile.id
+        let url = file(profileID)
         Task.detached {
             guard let data = try? Data(contentsOf: url), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
+            let names = Self.index(snapshot)
             await MainActor.run {
-                guard self.loadedProfile == profile.id else { return }
-                self.apply(snapshot)
+                guard self.loadedProfile == profileID else { return }
+                self.apply(snapshot, names: names)
             }
         }
     }
 
-    private func apply(_ snapshot: Snapshot) {
-        programmes = snapshot.programmes
+    /// Thousands of names to normalize: always called off the main thread.
+    private nonisolated static func index(_ snapshot: Snapshot) -> [String: String] {
         var map: [String: String] = [:]
-        for (id, name) in snapshot.names { map[Self.normalize(name)] = id }
-        idsByName = map
+        for (id, name) in snapshot.names { map[normalize(name)] = id }
+        return map
+    }
+
+    private func apply(_ snapshot: Snapshot, names: [String: String]) {
+        idsByName = names
+        programmes = snapshot.programmes
     }
 
     static func guideURL(for profile: Profile) -> URL? {
@@ -64,7 +71,7 @@ final class EPGStore: ObservableObject {
         do {
             let raw = try await Http.data(url)
             let fileURL = file(profileID)
-            let snapshot = try await Task.detached(priority: .utility) { () -> Snapshot in
+            let (snapshot, names) = try await Task.detached(priority: .utility) { () -> (Snapshot, [String: String]) in
                 let data = Gzip.decompressIfNeeded(raw)
                 let now = Date()
                 let parser = XMLTVParser(window: now.addingTimeInterval(-3 * 3600)...now.addingTimeInterval(36 * 3600))
@@ -74,9 +81,9 @@ final class EPGStore: ObservableObject {
                 let names = Dictionary(parser.channelNames.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
                 let snapshot = Snapshot(programmes: programmes, names: names)
                 try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)
-                return snapshot
+                return (snapshot, Self.index(snapshot))
             }.value
-            if loadedProfile == profileID { apply(snapshot) }
+            if loadedProfile == profileID { apply(snapshot, names: names) }
             profile.epgSyncedAt = .now
             profile.epgError = nil
             lastError = nil

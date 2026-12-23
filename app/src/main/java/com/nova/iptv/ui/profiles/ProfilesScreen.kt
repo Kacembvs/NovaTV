@@ -53,6 +53,7 @@ import com.nova.iptv.data.EpgManager
 import com.nova.iptv.data.PlaybackSettings
 import com.nova.iptv.data.SyncManager
 import com.nova.iptv.data.db.ProfileEntity
+import com.nova.iptv.data.source.XtreamClient
 import com.nova.iptv.domain.ProfileType
 import com.nova.iptv.player.PlaybackRules
 import com.nova.iptv.ui.components.EmptyState
@@ -195,6 +196,21 @@ class ProfilesViewModel(private val c: AppContainer) : ViewModel() {
     }
     fun activate(id: Long) = viewModelScope.launch { c.profiles.setActive(id) }
     fun refresh(id: Long) = c.sync.sync(id)
+
+    private val subscriptions = HashMap<String, XtreamClient.AccountInfo>()
+
+    /** Xtream subscription, asked once per sync; null when the server does not answer. */
+    suspend fun subscription(profile: ProfileEntity): XtreamClient.AccountInfo? {
+        val key = "${profile.id}|${profile.url}|${profile.username}|${profile.lastSyncAt}"
+        subscriptions[key]?.let { return it }
+        return try {
+            withContext(Dispatchers.IO) { c.xtream.accountInfo(c.profiles.credentials(profile)) }.also { subscriptions[key] = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
     fun refreshGuide(id: Long) = c.epg.refresh(id)
     fun delete(id: Long) {
         c.sync.cancel(id)

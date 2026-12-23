@@ -1,6 +1,5 @@
 package com.nova.iptv.data
 
-import androidx.room.withTransaction
 import com.nova.iptv.core.toUserMessage
 import com.nova.iptv.data.db.ContentEntity
 import com.nova.iptv.data.db.NovaDatabase
@@ -13,8 +12,6 @@ import com.nova.iptv.domain.XTREAM_SERIES_PREFIX
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,8 +24,8 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Downloads and stores a profile catalogue in batches, so the UI (which observes Room) shows
- * categories and contents progressively. Playback never depends on a running sync.
+ * Downloads a profile catalogue and stores what changed (see [CatalogueWriter]). The UI always reads
+ * the saved catalogue, and playback never depends on a running sync.
  */
 class SyncManager(
     private val db: NovaDatabase,
@@ -37,7 +34,7 @@ class SyncManager(
     private val xtream: XtreamClient,
     private val scope: CoroutineScope,
     /** Called after a successful catalogue sync (used to refresh the EPG). */
-    private val onSynced: (Long) -> Unit = {},
+    private val onSynced: suspend (profileId: Long, automatic: Boolean) -> Unit = { _, _ -> },
 ) {
     sealed interface State {
         data class Running(val loaded: Int) : State
@@ -49,19 +46,20 @@ class SyncManager(
 
     private val jobs = ConcurrentHashMap<Long, Job>()
 
-    fun sync(profileId: Long) {
+    /** [automatic] refreshes wait until nothing is playing before each request to the provider. */
+    fun sync(profileId: Long, automatic: Boolean = false) {
         jobs.remove(profileId)?.cancel()
         val job = scope.launch {
             val profile = db.profileDao().get(profileId) ?: return@launch
             setState(profileId, State.Running(0))
             try {
                 val count = when (profile.type) {
-                    ProfileType.M3U -> syncM3u(profile)
-                    ProfileType.XTREAM -> syncXtream(profile)
+                    ProfileType.M3U -> syncM3u(profile, automatic)
+                    ProfileType.XTREAM -> syncXtream(profile, automatic)
                 }
                 db.profileDao().markSynced(profileId, System.currentTimeMillis(), count)
                 setState(profileId, null)
-                onSynced(profileId)
+                onSynced(profileId, automatic)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -81,7 +79,8 @@ class SyncManager(
 
     /** Runs a sync and waits for it (background worker). */
     suspend fun syncAndWait(profileId: Long) {
-        sync(profileId)
+        // Never restarts a sync the user has just launched.
+        if (jobs[profileId]?.isActive != true) sync(profileId, automatic = true)
         jobs[profileId]?.join()
     }
 
@@ -89,10 +88,11 @@ class SyncManager(
         _states.update { if (state == null) it - profileId else it + (profileId to state) }
     }
 
-    private suspend fun syncM3u(profile: ProfileEntity): Int {
+    private suspend fun syncM3u(profile: ProfileEntity, automatic: Boolean): Int {
         val url = profile.url.trim().toHttpUrlOrNull() ?: throw IOException("Adresse de playlist invalide.")
-        val batch = Batch(profile.id)
+        val batch = writer(profile.id)
         val parser = M3uParser()
+        if (automatic) RefreshGate.awaitIdle()
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Le serveur a répondu HTTP ${response.code}.")
             val reader = (response.body ?: throw IOException("Playlist vide.")).charStream().buffered()
@@ -117,12 +117,15 @@ class SyncManager(
         return count
     }
 
-    private suspend fun syncXtream(profile: ProfileEntity): Int {
+    private suspend fun syncXtream(profile: ProfileEntity, automatic: Boolean): Int {
         val credentials = profiles.credentials(profile)
+        suspend fun idle() { if (automatic) RefreshGate.awaitIdle() }
+        idle()
         xtream.authenticate(credentials)
-        val batch = Batch(profile.id)
+        val batch = writer(profile.id)
         var index = 0
 
+        idle()
         val liveCategories = xtream.categories(credentials, "get_live_categories")
         xtream.forEachStream(credentials, "get_live_streams") { item ->
             val id = item["stream_id"] ?: return@forEachStream
@@ -140,6 +143,8 @@ class SyncManager(
             )
         }
 
+        index = MOVIE_INDEX
+        idle()
         val vodCategories = xtream.categories(credentials, "get_vod_categories")
         xtream.forEachStream(credentials, "get_vod_streams") { item ->
             val id = item["stream_id"] ?: return@forEachStream
@@ -160,6 +165,8 @@ class SyncManager(
             )
         }
 
+        index = SERIES_INDEX
+        idle()
         val seriesCategories = xtream.categories(credentials, "get_series_categories")
         xtream.forEachStream(credentials, "get_series") { item ->
             val id = item["series_id"] ?: return@forEachStream
@@ -182,42 +189,12 @@ class SyncManager(
         return batch.finish()
     }
 
-    /** Replaces the old catalogue only once the first new batch is ready, so the UI never stays empty. */
-    private inner class Batch(private val profileId: Long) {
-        private val buffer = ArrayList<ContentEntity>(BATCH_SIZE)
-        private var replaced = false
-        private var count = 0
-
-        suspend fun add(item: ContentEntity) {
-            buffer += item
-            if (buffer.size >= BATCH_SIZE) flush()
-        }
-
-        suspend fun finish(): Int {
-            flush()
-            return count
-        }
-
-        private suspend fun flush() {
-            currentCoroutineContext().ensureActive()
-            val items = buffer.toList()
-            buffer.clear()
-            val dao = db.contentDao()
-            if (!replaced) {
-                db.withTransaction {
-                    dao.deleteForProfile(profileId)
-                    dao.insertAll(items)
-                }
-                replaced = true
-            } else if (items.isNotEmpty()) {
-                dao.insertAll(items)
-            }
-            count += items.size
-            setState(profileId, State.Running(count))
-        }
-    }
+    private suspend fun writer(profileId: Long) =
+        CatalogueWriter(db, profileId) { setState(profileId, State.Running(it)) }.also { it.open() }
 
     private companion object {
-        const val BATCH_SIZE = 500
+        /** Each kind has its own numbering, so a new channel does not shift every film and series. */
+        const val MOVIE_INDEX = 1_000_000
+        const val SERIES_INDEX = 2_000_000
     }
 }

@@ -18,6 +18,7 @@ import com.nova.iptv.data.db.FavoriteEntity
 import com.nova.iptv.data.db.GroupCount
 import com.nova.iptv.data.db.ProfileEntity
 import com.nova.iptv.data.db.toPlayable
+import com.nova.iptv.data.throttled
 import com.nova.iptv.domain.ContentKind
 import com.nova.iptv.ui.Playback
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,7 @@ class BrowseViewModel(private val c: AppContainer, val kind: ContentKind) : View
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     val groups: StateFlow<List<GroupCount>> = profileId
-        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else c.db.contentDao().groups(id, kind) }
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else c.db.contentDao().groups(id, kind).throttled() }
         .combine(hidden) { list, h -> list.filter { it.name !in h } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

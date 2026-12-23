@@ -35,6 +35,7 @@ import com.nova.iptv.AppContainer
 import com.nova.iptv.core.isTvLayout
 import com.nova.iptv.data.SyncManager
 import com.nova.iptv.data.db.*
+import com.nova.iptv.data.throttled
 import com.nova.iptv.domain.ContentKind
 import com.nova.iptv.domain.PlayableItem
 import com.nova.iptv.domain.isXtreamSeries
@@ -44,6 +45,7 @@ import com.nova.iptv.ui.novaViewModel
 import com.nova.iptv.ui.theme.NovaColors
 import com.nova.iptv.ui.theme.LocalTvInterface
 import com.nova.iptv.ui.theme.TvInterface
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 
@@ -84,7 +86,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
                     library.continueWatching(profile.id),
                     library.recentLive(profile.id),
                     library.favorites(profile.id),
-                    c.db.contentDao().kindCounts(profile.id),
+                    c.db.contentDao().kindCounts(profile.id).throttled(),
                     c.sync.states.map { it[profile.id] },
                 ) { resume, live, favorites, counts, sync ->
                     HomeState(
@@ -101,13 +103,13 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
                     c.library.seriesInProgress(profile.id),
                     c.library.recommendations(profile.id),
                     c.library.liked(profile.id),
-                    c.db.contentDao().latest(profile.id, ContentKind.MOVIE, 20),
-                    c.db.contentDao().latest(profile.id, ContentKind.SERIES, 20),
+                    c.db.contentDao().latest(profile.id, ContentKind.MOVIE, 20).throttled(),
+                    c.db.contentDao().latest(profile.id, ContentKind.SERIES, 20).throttled(),
                 ) { series, recommended, liked, newMovies, newSeries ->
                     Discovery(series, recommended, liked, newMovies, newSeries)
                 }
                 // Re-picked when the catalogue grows (e.g. during the first sync).
-                val randomPick = c.db.contentDao().kindCounts(profile.id)
+                val randomPick = c.db.contentDao().kindCounts(profile.id).throttled()
                     .map { counts -> counts.sumOf { it.count } / 500 }
                     .distinctUntilChanged()
                     .mapLatest { c.db.contentDao().randomFeatured(profile.id) }
@@ -129,6 +131,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
                 }
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeState())
 
     fun playHistory(context: Context, list: List<HistoryEntity>, index: Int) {
