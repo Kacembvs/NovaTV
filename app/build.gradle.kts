@@ -38,6 +38,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // This is the APK installed on phones and TVs. Debuggable apps skip Android's ahead-of-time
+            // compilation, which makes Compose visibly slow on TVs. Set to true to attach a debugger.
+            isDebuggable = false
         }
         release {
             isMinifyEnabled = true

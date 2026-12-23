@@ -58,6 +58,7 @@ import androidx.media3.exoplayer.offline.DownloadRequest
 import com.nova.iptv.data.download.DownloadMeta
 import androidx.media3.ui.PlayerView
 import com.nova.iptv.NovaApp
+import com.nova.iptv.data.RefreshGate
 import com.nova.iptv.core.formatClock
 import com.nova.iptv.core.isTelevision
 import com.nova.iptv.data.PlaybackQueue
@@ -1181,6 +1182,7 @@ class PlayerActivity : AppCompatActivity(), PlayerActions {
 
     override fun onStart() {
         super.onStart()
+        RefreshGate.playerStarted()
         val state = ui.value
         if (exo != null && !state.sleepStopped && state.endScreen == null && state.castDevice == null) {
             exo?.playWhenReady = true
@@ -1190,6 +1192,7 @@ class PlayerActivity : AppCompatActivity(), PlayerActions {
 
     override fun onStop() {
         super.onStop()
+        RefreshGate.playerStopped()
         saveProgress()
         progressJob?.cancel()
         exo?.playWhenReady = false

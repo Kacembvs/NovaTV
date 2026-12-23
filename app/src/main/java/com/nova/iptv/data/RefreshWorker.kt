@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.nova.iptv.NovaApp
+import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
 
 /**
@@ -19,7 +20,14 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 
     override suspend fun doWork(): Result {
         val container = (applicationContext as NovaApp).container
-        container.db.profileDao().all().forEach { profile ->
+        val profiles = container.db.profileDao().all()
+        if (profiles.isEmpty()) return Result.success()
+        // An overdue refresh starts with the app itself (a TV in standby runs nothing): let the UI open first.
+        delay(3_000)
+        if (RefreshGate.isPlaying) return Result.retry()
+        profiles.forEach { profile ->
+            val syncedAt = profile.lastSyncAt
+            if (syncedAt != null && System.currentTimeMillis() - syncedAt < MIN_AGE_MS) return@forEach
             container.sync.syncAndWait(profile.id)
             // A successful sync starts the guide refresh; wait for it too.
             container.epg.join(profile.id)
@@ -28,6 +36,8 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
     }
 
     companion object {
+        /** No new request to the provider when the catalogue was refreshed recently (e.g. by hand). */
+        private const val MIN_AGE_MS = 6 * 3_600_000L
         private const val NAME = "nova-periodic-refresh"
 
         fun schedule(context: Context, enabled: Boolean) {

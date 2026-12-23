@@ -3,6 +3,7 @@ package com.nova.iptv
 import android.content.Intent
 import android.graphics.Color
 import androidx.compose.runtime.mutableStateOf
+import com.nova.iptv.data.RefreshGate
 import com.nova.iptv.data.download.OfflineDownloads
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -35,6 +36,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) openRequest.value = intent?.getStringExtra(OfflineDownloads.EXTRA_OPEN)
         applySystemBars(NovaColors.palette.isLight)
         val container = (application as NovaApp).container
+        RefreshGate.appOpened()
+        // Every screen reads the saved catalogue: nothing is downloaded from the provider at start-up.
         container.appScope.launch {
             container.profiles.activeProfile.first()?.let { container.epg.refreshIfStale(it.id) }
         }
