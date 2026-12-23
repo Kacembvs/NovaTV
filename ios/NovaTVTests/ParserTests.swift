@@ -79,3 +79,19 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(AppSettings(defaults: defaults).pinSet, false)
     }
 }
+
+final class XtreamAccountInfoTests: XCTestCase {
+    func testReadsExpiryAndConnectionsFromStringsOrNumbers() {
+        let info = XtreamClient.AccountInfo(userInfo: ["status": "Active", "exp_date": "1893456000", "is_trial": "0",
+                                                       "active_cons": 1, "max_connections": "2"])
+        XCTAssertEqual(info.expiresAt, Date(timeIntervalSince1970: 1_893_456_000))
+        XCTAssertEqual(info.activeConnections, 1)
+        XCTAssertEqual(info.maxConnections, 2)
+        XCTAssertFalse(info.isTrial)
+    }
+
+    func testMissingExpiryStaysNil() {
+        XCTAssertNil(XtreamClient.AccountInfo(userInfo: ["exp_date": NSNull()]).expiresAt)
+        XCTAssertNil(XtreamClient.AccountInfo(userInfo: [:]).expiresAt)
+    }
+}

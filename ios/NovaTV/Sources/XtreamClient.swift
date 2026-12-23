@@ -60,7 +60,35 @@ struct XtreamClient {
         var trailer: String?
     }
 
+    /// Subscription details from "user_info". Servers may omit any field.
+    struct AccountInfo: Equatable {
+        var status: String?
+        /// nil when the server gives no end date (often an unlimited subscription).
+        var expiresAt: Date?
+        var isTrial: Bool
+        var activeConnections: Int?
+        var maxConnections: Int?
+
+        init(userInfo info: [String: Any]) {
+            func text(_ key: String) -> String? { XtreamClient.string(info[key]).flatMap { $0.isEmpty ? nil : $0 } }
+            status = text("status")
+            expiresAt = text("exp_date").flatMap(TimeInterval.init).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+            isTrial = text("is_trial") == "1"
+            activeConnections = text("active_cons").flatMap { Int($0) }
+            maxConnections = text("max_connections").flatMap { Int($0) }
+        }
+    }
+
     let credentials: Credentials
+
+    func accountInfo() async throws -> AccountInfo {
+        let json = try await request(nil)
+        guard let object = json as? [String: Any], let info = object["user_info"] as? [String: Any] else {
+            throw NovaError("Réponse inattendue du serveur Xtream.")
+        }
+        guard Self.string(info["auth"]) == "1" else { throw NovaError("Identifiants refusés par le serveur.") }
+        return AccountInfo(userInfo: info)
+    }
 
     func authenticate() async throws {
         let json = try await request(nil)
