@@ -895,6 +895,7 @@ final class PlayerController: ObservableObject {
     }
 
     func stop() {
+        RefreshGate.playerStopped(self)
         saveProgress(force: true)
         countdownTask?.cancel()
         sleepTask?.cancel()

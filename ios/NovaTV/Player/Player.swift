@@ -425,6 +425,7 @@ struct PlayerScreen: View {
 
     private func appeared() {
         controller.isPresented = true
+        RefreshGate.playerStarted(controller)
         PictureInPicture.shared.closeOther(than: controller)
         if portraitBrowse {
             // Opens in the way the phone is held: portrait with navigation, or landscape full screen.

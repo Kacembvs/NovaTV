@@ -45,6 +45,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nova.iptv.data.EpgManager
 import com.nova.iptv.data.SyncManager
 import com.nova.iptv.data.db.ProfileEntity
+import com.nova.iptv.data.source.XtreamClient
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.nova.iptv.domain.ProfileType
 import com.nova.iptv.player.PlaybackRules
 import com.nova.iptv.player.TrackLabels
@@ -217,7 +221,7 @@ internal fun TvSettingsScreen(
                                     val syncState = sync[profile.id]
                                     val epgState = epg[profile.id]
                                     val active = profile.id == activeId
-                                    item("profile-${profile.id}") { TvProfileSummary(profile, active, syncState, epgState) }
+                                    item("profile-${profile.id}") { TvProfileSummary(profile, active, syncState, epgState, vm::subscription) }
                                     item("activate-${profile.id}") {
                                         TvActionButton(
                                             if (active) "Profil actif · ${profile.name}" else "Utiliser · ${profile.name}",
@@ -410,7 +414,9 @@ private fun LazyListScope.tvLanguageItems(title: String, current: String?, noneL
 }
 
 @Composable
-private fun TvProfileSummary(profile: ProfileEntity, active: Boolean, sync: SyncManager.State?, epg: EpgManager.State?) {
+private fun TvProfileSummary(profile: ProfileEntity, active: Boolean, sync: SyncManager.State?, epg: EpgManager.State?,
+    subscription: suspend (ProfileEntity) -> XtreamClient.AccountInfo?,
+) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(profile.name, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         TvSettingsDescription("${if (profile.type == ProfileType.M3U) "M3U" else "Xtream"} · ${if (active) "Profil actif" else "Profil disponible"}")
@@ -430,5 +436,50 @@ private fun TvProfileSummary(profile: ProfileEntity, active: Boolean, sync: Sync
             else -> "Guide TV : pas encore chargé"
         }
         Text(guide, fontSize = 14.sp, color = if (epg is EpgManager.State.Failed || profile.epgError != null) NovaColors.Error else NovaColors.TextSecondary)
+        if (profile.type == ProfileType.XTREAM) SubscriptionInfo(profile, subscription)
     }
 }
+
+/** Xtream subscription: end date, status and connections (same texts as on iPhone). */
+@Composable
+private fun SubscriptionInfo(profile: ProfileEntity, load: suspend (ProfileEntity) -> XtreamClient.AccountInfo?) {
+    var loading by remember { mutableStateOf(true) }
+    var info by remember { mutableStateOf<XtreamClient.AccountInfo?>(null) }
+    LaunchedEffect(profile.id, profile.url, profile.username, profile.lastSyncAt) {
+        loading = true
+        info = load(profile)
+        loading = false
+    }
+    val current = info
+    if (current == null) {
+        TvSettingsDescription(if (loading) "Abonnement : chargement…" else "Abonnement : information indisponible")
+        return
+    }
+    val now = System.currentTimeMillis()
+    val expired = current.expiresAtMs != null && current.expiresAtMs < now
+    Text(
+        subscriptionExpiry(current.expiresAtMs, now), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        color = if (expired) NovaColors.Error else NovaColors.TextPrimary,
+    )
+    val details = subscriptionDetails(current)
+    if (details.isNotEmpty()) TvSettingsDescription(details)
+}
+
+internal fun subscriptionExpiry(expiresAtMs: Long?, now: Long): String {
+    if (expiresAtMs == null) return "Abonnement : aucune date d'expiration fournie"
+    val day = SimpleDateFormat("d MMMM yyyy", Locale.FRENCH).format(Date(expiresAtMs))
+    if (expiresAtMs < now) return "Abonnement expiré le $day"
+    val days = (expiresAtMs - now) / 86_400_000L
+    val left = when (days) {
+        0L -> "moins d'un jour restant"
+        1L -> "1 jour restant"
+        else -> "$days jours restants"
+    }
+    return "Expire le $day ($left)"
+}
+
+internal fun subscriptionDetails(info: XtreamClient.AccountInfo): String = listOfNotNull(
+    info.status?.let { if (it.equals("Active", ignoreCase = true)) "Actif" else "Statut : $it" },
+    if (info.isTrial) "Essai" else null,
+    info.maxConnections?.let { "Connexions : ${info.activeConnections ?: 0}/$it" },
+).joinToString(" · ")

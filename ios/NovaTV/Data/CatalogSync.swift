@@ -1,98 +1,122 @@
 import Foundation
 import SwiftData
 
-/// Downloads a profile catalogue in batches, off the main thread, so the UI fills up progressively.
+/// Downloads a profile catalogue off the main thread and stores what changed (see CatalogWriter).
+/// The UI always reads the saved catalogue.
 @ModelActor
 actor CatalogSync {
     typealias ProgressHandler = @Sendable (Int) async -> Void
 
-    func sync(profileID: UUID, progress: ProgressHandler) async throws {
+    /// `automatic` refreshes wait until nothing is playing before each request to the provider.
+    func sync(profileID: UUID, automatic: Bool = false, progress: ProgressHandler) async throws {
         let descriptor = FetchDescriptor<Profile>(predicate: #Predicate<Profile> { $0.id == profileID })
         guard let profile = try modelContext.fetch(descriptor).first else { throw NovaError("Profil introuvable.") }
-        let type = profile.type
         let url = profile.url
         let credentials = XtreamClient.Credentials(profile: profile)
         do {
-            try modelContext.delete(model: Content.self, where: #Predicate<Content> { $0.profileID == profileID })
-            try modelContext.delete(model: ContentCategory.self, where: #Predicate<ContentCategory> { $0.profileID == profileID })
-            try modelContext.save()
             let count: Int
-            switch type {
+            switch profile.type {
             case .m3u: count = try await syncM3U(profile: profile, url: url, progress: progress)
-            case .xtream: count = try await syncXtream(profileID: profileID, client: XtreamClient(credentials: credentials), progress: progress)
+            case .xtream:
+                count = try await syncXtream(profileID: profileID, client: XtreamClient(credentials: credentials),
+                                             automatic: automatic, progress: progress)
             }
             profile.contentCount = count
             profile.lastSyncAt = .now
             profile.lastSyncError = nil
             try modelContext.save()
         } catch {
-            profile.lastSyncError = error.userMessage
-            try? modelContext.save()
+            modelContext.rollback()
+            if !Task.isCancelled {
+                profile.lastSyncError = error.userMessage
+                try? modelContext.save()
+            }
             throw error
         }
     }
 
-    private struct CategoryCounter {
-        var order: [String] = []
-        var counts: [String: Int] = [:]
+    private struct Groups {
+        private(set) var order: [String] = []
+        private var counts: [String: Int] = [:]
+        mutating func declare(_ group: String) {
+            if counts[group] == nil { order.append(group); counts[group] = 0 }
+        }
         mutating func add(_ group: String) {
-            if counts[group] == nil { order.append(group) }
+            declare(group)
             counts[group, default: 0] += 1
+        }
+        var list: [(name: String, count: Int)] {
+            order.compactMap { name in counts[name].flatMap { $0 > 0 ? (name: name, count: $0) : nil } }
+        }
+    }
+
+    /// Writes one section: a small first batch on the very first sync, so something shows quickly, then large ones.
+    private func store(_ items: [CatalogItem], with writer: CatalogWriter, groups: inout Groups, total: inout Int,
+                       progress: ProgressHandler) async throws {
+        let planned = writer.plan(items)
+        planned.forEach { groups.add($0.item.group) }
+        var start = 0
+        while start < planned.count {
+            try Task.checkCancellation()
+            let size = writer.isFirstSync && total == 0 ? 500 : 5_000
+            let end = min(planned.count, start + size)
+            try writer.write(planned[start..<end])
+            total += end - start
+            start = end
+            await progress(total)
         }
     }
 
     private func syncM3U(profile: Profile, url raw: String, progress: ProgressHandler) async throws -> Int {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw NovaError("Adresse de playlist invalide.") }
-        let profileID = profile.id
         var parser = M3UParser()
-        var counters: [ContentKind: CategoryCounter] = [:]
-        var index = 0
+        var items: [ContentKind: [CatalogItem]] = [:]
+        var received = 0
         let (bytes, response) = try await Http.session.bytes(from: url)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw NovaError("Le serveur a répondu HTTP \(http.statusCode).")
         }
         for try await line in bytes.lines {
             guard let entry = parser.consume(line) else { continue }
-            modelContext.insert(Content(profileID: profileID, kind: entry.kind, name: entry.name, group: entry.group,
-                                        logo: entry.logo, ref: entry.url, tvgID: entry.tvgID, sortIndex: index))
-            counters[entry.kind == .episode ? .series : entry.kind, default: CategoryCounter()].add(entry.group)
-            index += 1
-            if index % 1000 == 0 {
-                try modelContext.save()
-                await progress(index)
-            }
+            items[entry.kind, default: []].append(CatalogItem(kind: entry.kind, name: entry.name, group: entry.group,
+                                                              logo: entry.logo, ref: entry.url, tvgID: entry.tvgID))
+            received += 1
+            if received % 1000 == 0 { await progress(received) }
         }
-        guard index > 0 else { throw NovaError("La playlist ne contient aucune chaîne.") }
+        guard received > 0 else { throw NovaError("La playlist ne contient aucune chaîne.") }
+        let writer = try CatalogWriter(context: modelContext, profileID: profile.id)
+        var groups: [ContentKind: Groups] = [:]
+        var total = 0
+        for kind in ContentKind.allCases {
+            guard let list = items.removeValue(forKey: kind) else { continue }
+            // M3U episodes are listed with the series.
+            try await store(list, with: writer, groups: &groups[kind == .episode ? .series : kind, default: Groups()],
+                            total: &total, progress: progress)
+        }
         profile.playlistEPGURL = parser.epgURL
-        saveCategories(profileID: profileID, counters: counters)
-        try modelContext.save()
-        await progress(index)
-        return index
+        return try writer.finish(groups: groups.mapValues(\.list))
     }
 
-    private func syncXtream(profileID: UUID, client: XtreamClient, progress: ProgressHandler) async throws -> Int {
+    private func syncXtream(profileID: UUID, client: XtreamClient, automatic: Bool, progress: ProgressHandler) async throws -> Int {
+        func idle() async throws { if automatic { try await RefreshGate.awaitIdle() } }
+        try await idle()
         try await client.authenticate()
-        var index = 0
-        var counters: [ContentKind: CategoryCounter] = [:]
+        let writer = try CatalogWriter(context: modelContext, profileID: profileID)
+        var groups: [ContentKind: [(name: String, count: Int)]] = [:]
+        var total = 0
 
-        func add(_ kind: ContentKind, categories: [(id: String, name: String)], items: [[String: Any]], build: ([String: Any], String) -> Content?) async throws {
+        func add(_ kind: ContentKind, categories action: String, items listAction: String,
+                 build: ([String: Any], String) -> CatalogItem?) async throws {
+            try await idle()
+            let categories = try await client.orderedCategories(action)
             let names = Dictionary(categories.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-            var counter = CategoryCounter()
-            categories.forEach { if counter.counts[$0.name] == nil { counter.order.append($0.name); counter.counts[$0.name] = 0 } }
-            for item in items {
-                let group = XtreamClient.string(item["category_id"]).flatMap { names[$0] } ?? M3UParser.defaultGroup
-                guard let content = build(item, group) else { continue }
-                modelContext.insert(content)
-                counter.add(group)
-                index += 1
-                if index % 1000 == 0 {
-                    try modelContext.save()
-                    await progress(index)
-                }
+            var counter = Groups()
+            categories.forEach { counter.declare($0.name) }
+            let items = try await client.list(listAction).compactMap { item in
+                build(item, XtreamClient.string(item["category_id"]).flatMap { names[$0] } ?? M3UParser.defaultGroup)
             }
-            counter.order.removeAll { (counter.counts[$0] ?? 0) == 0 }
-            counters[kind] = counter
-            try modelContext.save()
+            try await store(items, with: writer, groups: &counter, total: &total, progress: progress)
+            groups[kind] = counter.list
         }
 
         func date(_ value: Any?) -> Date? {
@@ -102,43 +126,28 @@ actor CatalogSync {
             XtreamClient.string(value).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         }
 
-        try await add(.live, categories: try await client.orderedCategories("get_live_categories"),
-                      items: try await client.list("get_live_streams")) { item, group in
+        try await add(.live, categories: "get_live_categories", items: "get_live_streams") { item, group in
             guard let id = XtreamClient.string(item["stream_id"]) else { return nil }
             // HLS output: Apple's player cannot read raw MPEG-TS live streams.
-            return Content(profileID: profileID, kind: .live, name: nonEmpty(item["name"]) ?? "Chaîne \(id)", group: group,
-                           logo: nonEmpty(item["stream_icon"]), ref: "live/\(id).m3u8", tvgID: nonEmpty(item["epg_channel_id"]),
-                           sortIndex: index)
+            return CatalogItem(kind: .live, name: nonEmpty(item["name"]) ?? "Chaîne \(id)", group: group,
+                               logo: nonEmpty(item["stream_icon"]), ref: "live/\(id).m3u8", tvgID: nonEmpty(item["epg_channel_id"]))
         }
-        try await add(.movie, categories: try await client.orderedCategories("get_vod_categories"),
-                      items: try await client.list("get_vod_streams")) { item, group in
+        try await add(.movie, categories: "get_vod_categories", items: "get_vod_streams") { item, group in
             guard let id = XtreamClient.string(item["stream_id"]) else { return nil }
             let ext = nonEmpty(item["container_extension"]) ?? "mp4"
-            return Content(profileID: profileID, kind: .movie, name: nonEmpty(item["name"]) ?? "Film \(id)", group: group,
-                           logo: nonEmpty(item["stream_icon"]), ref: "movie/\(id).\(ext)", sortIndex: index,
-                           year: nonEmpty(item["year"]), rating: nonEmpty(item["rating"]), addedAt: date(item["added"]))
+            return CatalogItem(kind: .movie, name: nonEmpty(item["name"]) ?? "Film \(id)", group: group,
+                               logo: nonEmpty(item["stream_icon"]), ref: "movie/\(id).\(ext)",
+                               year: nonEmpty(item["year"]), rating: nonEmpty(item["rating"]), addedAt: date(item["added"]))
         }
-        try await add(.series, categories: try await client.orderedCategories("get_series_categories"),
-                      items: try await client.list("get_series")) { item, group in
+        try await add(.series, categories: "get_series_categories", items: "get_series") { item, group in
             guard let id = XtreamClient.string(item["series_id"]) else { return nil }
             let release = nonEmpty(item["releaseDate"]) ?? nonEmpty(item["release_date"])
-            return Content(profileID: profileID, kind: .series, name: nonEmpty(item["name"]) ?? "Série \(id)", group: group,
-                           logo: nonEmpty(item["cover"]), ref: "\(xtreamSeriesPrefix)\(id)", sortIndex: index,
-                           year: release.map { String($0.prefix(4)) }, rating: nonEmpty(item["rating"]),
-                           addedAt: date(item["last_modified"]))
+            return CatalogItem(kind: .series, name: nonEmpty(item["name"]) ?? "Série \(id)", group: group,
+                               logo: nonEmpty(item["cover"]), ref: "\(xtreamSeriesPrefix)\(id)",
+                               year: release.map { String($0.prefix(4)) }, rating: nonEmpty(item["rating"]),
+                               addedAt: date(item["last_modified"]))
         }
-        saveCategories(profileID: profileID, counters: counters)
-        try modelContext.save()
-        await progress(index)
-        return index
-    }
-
-    private func saveCategories(profileID: UUID, counters: [ContentKind: CategoryCounter]) {
-        for (kind, counter) in counters {
-            for (order, name) in counter.order.enumerated() {
-                modelContext.insert(ContentCategory(profileID: profileID, kind: kind, name: name, count: counter.counts[name] ?? 0, order: order))
-            }
-        }
+        return try writer.finish(groups: groups)
     }
 }
 
@@ -165,25 +174,33 @@ final class SyncCenter: ObservableObject {
         return false
     }
 
-    func sync(_ profile: Profile) {
+    /// `automatic` refreshes wait for a quiet moment and stay invisible until they really start.
+    func sync(_ profile: Profile, automatic: Bool = false) {
         let id = profile.id
         guard !isRunning(id) else { return }
-        states[id] = .running(0)
+        tasks[id]?.cancel()
+        if !automatic { states[id] = .running(0) }
         let container = container
         tasks[id] = Task {
-            let worker = CatalogSync(modelContainer: container)
             do {
-                try await worker.sync(profileID: id) { count in
-                    await MainActor.run { self.states[id] = .running(count) }
+                if automatic {
+                    try await RefreshGate.awaitIdle()
+                    states[id] = .running(0)
                 }
+                let worker = CatalogSync(modelContainer: container)
+                try await worker.sync(profileID: id, automatic: automatic) { count in
+                    await MainActor.run { if !Task.isCancelled { self.states[id] = .running(count) } }
+                }
+                // Cancelled or replaced meanwhile: the state belongs to someone else.
+                guard !Task.isCancelled else { return }
                 states[id] = nil
-                await epg.refresh(profile)
-            } catch is CancellationError {
-                states[id] = nil
+                let recent = Date().addingTimeInterval(-6 * 3600)
+                if !automatic || (profile.epgSyncedAt ?? .distantPast) < recent { await epg.refresh(profile) }
             } catch {
+                guard !Task.isCancelled else { return }
                 states[id] = .failed(error.userMessage)
             }
-            tasks[id] = nil
+            if !Task.isCancelled { tasks[id] = nil }
         }
     }
 
