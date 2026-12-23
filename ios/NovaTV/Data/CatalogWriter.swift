@@ -55,7 +55,7 @@ final class CatalogWriter {
     private var saved: [String: Saved] = [:]
     private var seen = Set<String>()
     private var receivedKinds = Set<ContentKind>()
-    let isFirstSync: Bool
+    private(set) var isFirstSync = true
 
     init(context: ModelContext, profileID: UUID) throws {
         self.context = context
