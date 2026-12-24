@@ -31,18 +31,19 @@ enum ExternalPlayer: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var isInstalled: Bool {
-        guard let probe = launchURL(for: URL(string: "http://localhost/")!) else { return false }
-        return UIApplication.shared.canOpenURL(probe)
-    }
-
-    /// Opens the stream, or the App Store page when the app is not installed.
+    /// Opens the stream, or the App Store page when iOS reports that no app could open it.
+    ///
+    /// Never asks `canOpenURL` first: it depends on the Info.plist of the app iOS really launched. Inside
+    /// LiveContainer that is the container, so installed players were reported missing.
     @MainActor
     func open(_ stream: URL) {
-        if let url = launchURL(for: stream), UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url)
-        } else {
-            UIApplication.shared.open(appStoreURL)
+        let store = appStoreURL
+        guard let url = launchURL(for: stream) else {
+            UIApplication.shared.open(store)
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { opened in
+            if !opened { UIApplication.shared.open(store) }
         }
     }
 }
