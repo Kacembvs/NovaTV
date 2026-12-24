@@ -979,7 +979,7 @@ private struct PlayerPanelView: View {
             InfoRow(name: "Pistes", value: "\(controller.audioTracks.count) audio · \(controller.subtitleTracks.count) sous-titres")
         case .external:
             ForEach(ExternalPlayer.allCases) { player in
-                PanelRow(title: player.isInstalled ? player.name : "\(player.name) (à installer)", icon: "arrow.up.forward.app") { onExternal(player) }
+                PanelRow(title: player.name, icon: "arrow.up.forward.app") { onExternal(player) }
             }
         }
     }

@@ -142,7 +142,7 @@ struct OpenWithMenu: View {
         Menu {
             Button("Lecteur NOVA") { playback.play([item], profile: profile, forcePlayer: .nova) }
             ForEach(ExternalPlayer.allCases) { player in
-                Button(player.isInstalled ? player.name : "\(player.name) (installer)") {
+                Button(player.name) {
                     playback.play([item], profile: profile, forcePlayer: PlayerChoice(rawValue: player.rawValue))
                 }
             }
